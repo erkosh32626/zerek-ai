@@ -342,31 +342,70 @@ export function loadChatThreads(userId: string): ChatThread[] {
 }
 
 export function saveChatThreads(userId: string, threads: ChatThread[]) {
-  localStorage.setItem(`eseptaldau_threads_v3_${userId}`, JSON.stringify(threads));
+  const key = `eseptaldau_threads_v3_${userId}`;
+  try {
+    localStorage.setItem(key, JSON.stringify(threads));
+    return;
+  } catch {
+    // localStorage 5MB quota exceeded (usually from multiple high-res phone photos).
+    // Strip heavy base64 images from older messages while preserving all chat text!
+  }
+  try {
+    const slimmed = threads.slice(0, 20).map((t, ti) => ({
+      ...t,
+      messages: t.messages.map((m, mi) =>
+        ti === 0 && mi >= t.messages.length - 2 ? m : { ...m, imageUrl: undefined }
+      ),
+    }));
+    localStorage.setItem(key, JSON.stringify(slimmed));
+    return;
+  } catch {
+    // If still too large, strip all imageUrl blobs from persisted history.
+  }
+  try {
+    const textOnly = threads.slice(0, 15).map((t) => ({
+      ...t,
+      messages: t.messages.map((m) => ({ ...m, imageUrl: undefined })),
+    }));
+    localStorage.setItem(key, JSON.stringify(textOnly));
+  } catch {
+    // Ignore storage error so UI never freezes.
+  }
 }
 
-/* ==================== BACKEND GEMINI 4 HYDROGEN CALL (/api/chat) ==================== */
+/* ==================== BACKEND GEMINI CALL (/api/chat) ==================== */
 export async function callBackendGemini(params: {
   systemInstruction: string;
   text: string;
   imageDataUrl?: string | null;
 }): Promise<{ text?: string; error?: string }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 30000);
   try {
     const resp = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         systemInstruction: params.systemInstruction,
         text: params.text,
         imageDataUrl: params.imageDataUrl || undefined,
       }),
     });
-    const data = await resp.json();
+    const rawText = await resp.text();
+    let data: { text?: string; error?: string } = {};
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return { error: `Сервер жауабы (${resp.status})` };
+    }
     if (!resp.ok || data.error) {
       return { error: data.error || `HTTP ${resp.status}` };
     }
     return { text: data.text };
   } catch (err: any) {
-    return { error: err?.message || "Желі қатесі" };
+    return { error: err?.name === "AbortError" ? "Уақыт шегі асты" : err?.message || "Желі қатесі" };
+  } finally {
+    window.clearTimeout(timer);
   }
 }

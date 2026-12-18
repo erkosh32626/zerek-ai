@@ -120,14 +120,50 @@ export function GeminiMathChat({
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || null;
 
+  function compressImageDataUrl(rawUrl: string): Promise<string> {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1400;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        try {
+          resolve(canvas.toDataURL("image/jpeg", 0.82));
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    });
+  }
+
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setAttachedName(file.name);
     setIsDemoPhoto(false);
-    if (file.type.startsWith("image/")) {
+    if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|heic|heif)$/i.test(file.name)) {
       const reader = new FileReader();
-      reader.onload = () => setAttachedImage(String(reader.result));
+      reader.onload = async () => {
+        const compressed = await compressImageDataUrl(String(reader.result));
+        setAttachedImage(compressed);
+      };
       reader.readAsDataURL(file);
     } else {
       const reader = new FileReader();
@@ -165,13 +201,21 @@ export function GeminiMathChat({
   function capturePhoto() {
     if (!videoRef.current) return;
     const v = videoRef.current;
+    let w = v.videoWidth || 640;
+    let h = v.videoHeight || 480;
+    const maxDim = 1400;
+    if (w > maxDim || h > maxDim) {
+      const ratio = Math.min(maxDim / w, maxDim / h);
+      w = Math.round(w * ratio);
+      h = Math.round(h * ratio);
+    }
     const canvas = document.createElement("canvas");
-    canvas.width = v.videoWidth || 640;
-    canvas.height = v.videoHeight || 480;
+    canvas.width = w;
+    canvas.height = h;
     const ctx = canvas.getContext("2d");
     if (ctx) {
-      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-      setAttachedImage(canvas.toDataURL("image/jpeg", 0.92));
+      ctx.drawImage(v, 0, 0, w, h);
+      setAttachedImage(canvas.toDataURL("image/jpeg", 0.82));
       setAttachedName("Камера_тапсырмасы.jpg");
       setIsDemoPhoto(false);
     }
@@ -214,155 +258,158 @@ export function GeminiMathChat({
     setIsDemoPhoto(false);
     setBusyStatus("Zerek (Зерек) талдап жатыр...");
 
-    let targetThreadId = activeThreadId;
-    let updatedThreads: ChatThread[];
+    try {
+      let targetThreadId = activeThreadId;
+      let updatedThreads: ChatThread[];
 
-    if (!targetThreadId) {
-      targetThreadId = "th_" + Date.now();
-      const newThread: ChatThread = {
-        id: targetThreadId,
-        title: (textToSend || currentFile || "Математикалық талдау").slice(0, 28),
-        role,
-        updatedAt: "Жаңа ғана",
-        messages: [userMsg],
-      };
-      updatedThreads = [newThread, ...threads];
-    } else {
-      updatedThreads = threads.map((t) =>
-        t.id === targetThreadId
-          ? { ...t, updatedAt: "Жаңа ғана", messages: [...t.messages, userMsg] }
-          : t
-      );
-    }
-    onThreadsChange(updatedThreads, targetThreadId);
-
-    const casCheck = textToSend ? analyzeMathSubmission(textToSend, role) : null;
-    const casAnchor =
-      casCheck && casCheck.recognized
-        ? role === "student"
-          ? `\n\n[ІШКІ CAS АНЫҚТАМАСЫ — ТЕК ІШКІ ТЕКСЕРУ ҮШІН, ОҚУШЫҒА СОҢҒЫ ЖАУАПТЫ БІРДЕН АЙТПА: ${casCheck.summaryText} | Ішкі эталон жауап (ЖАРИЯЛАМА): ${casCheck.correctAnswerText}]`
-          : `\n\n[Ішкі CAS тексеру дерегі: ${casCheck.summaryText} | Дәл жауабы: ${casCheck.correctAnswerText}]`
-        : "";
-
-    const sys =
-      role === "teacher"
-        ? [
-            "Сен математика мұғалімінің ЖИ көмекшісісің («Zerek AI», персонаж аты — Зерек).",
-            "ҚАТАҢ ЕРЕЖЕЛЕР (БҰЗБАУ МІНДЕТТІ):",
-            "1. Дайын толық шешімді және соңғы сандық жауапты бірден ашып жазба.",
-            "2. Жауабыңда МІНДЕТТІ ТҮРДЕ дәл мына 4 бөлім болсын:",
-            "   - **Ньюман сатысы:** (Оқу / Түсіну / Түрлендіру / Есептеу (Процесс дағдылары) / Кодтау — қайсысы екенін нақты жаз)",
-            "   - **Радатц түрі:** (Тілдік қате / Кеңістіктік қате / Алдын ала білім тапшылығы / Ассоциативті-қаттылық қатесі / Қолдану-процедуралық қате — қайсысы екенін нақты жаз) + 10 балдық баға ұсынысы.",
-            "   - **Сократтық сұрақтар:** мұғалім оқушыға қоюына дайын 1–2 жетелеуші сұрақ.",
-            "   - **Бекіту жаттығуы:** дәл сол ережені бекітетін 1 шағын ұқсас есеп (жауабын жазба).",
-            "ФОРМАТ: LaTeX ($...$, \\cdot, \\frac) мүлде қолданба, тек таза кәдімгі символдар (x², ·, √, ±, x₁, x₂) қолдан. Таза қазақ тілінде жауап бер.",
-          ].join("\n")
-        : [
-            "Сен оқушыға арналған мейірімді, бірақ педагогикалық талапты қатаң сақтайтын математика ЖИ көмекшісісің («Zerek AI», персонаж аты — Зерек).",
-            "ҚАТАҢ ЕРЕЖЕЛЕР (БҰЗБАУ МІНДЕТТІ):",
-            "1. Дайын толық шешімді, аралық дұрыс сандарды және соңғы жауапты БІРДЕН ЖАЗБА. Есепті оқушының орнына шығарып берме (оқушы өзі толық дұрыс шығарғанда ғана растап мақта).",
-            "2. Жауабыңда МІНДЕТТІ ТҮРДЕ дәл мына 4 бөлім анық аталып тұрсын (егер жаңа есеп жіберілсе — осы тақырыпта ең жиі кететін қате түрін ескерт):",
-            "   - **Ньюман сатысы:** (Оқу / Түсіну / Түрлендіру / Есептеу (Процесс дағдылары) / Кодтау — нақты біреуін жаз)",
-            "   - **Радатц түрі:** (Тілдік қате / Кеңістіктік қате / Алдын ала білім тапшылығы / Ассоциативті-қаттылық қатесі / Қолдану-процедуралық қате — нақты біреуін жаз)",
-            "   - **Сократтық сұрақ:** оқушыны өз қатесін өзі табуға немесе келесі қадамды өзі орындауға жетелейтін 1–2 сұрақ.",
-            "   - **Бекіту жаттығуы:** дәл сол ережені бекітетін 1 шағын ұқсас есеп (жауабын жазба).",
-            "ФОРМАТ: LaTeX ($...$, \\cdot, \\frac) мүлде қолданба, тек таза кәдімгі символдар (x², ·, √, ±, x₁, x₂) қолдан. Қысқа, түсінікті, таза қазақ тілінде жауап бер.",
-          ].join("\n");
-
-    let aiMsg: ChatMessage | null = null;
-
-    const serverRes = await callBackendGemini({
-      systemInstruction: sys,
-      text:
-        (textToSend || "Осы суреттегі математикалық тапсырманы мұқият оқып, қадамдап тексеріп бер.") +
-        casAnchor,
-      imageDataUrl: currentImg,
-    });
-
-    if (serverRes.text) {
-      if (casCheck?.recognized && !casCheck.isAllCorrect) {
-        onErrorRecorded?.(casCheck.categoryKey);
+      if (!targetThreadId) {
+        targetThreadId = "th_" + Date.now();
+        const newThread: ChatThread = {
+          id: targetThreadId,
+          title: (textToSend || currentFile || "Математикалық талдау").slice(0, 28),
+          role,
+          updatedAt: "Жаңа ғана",
+          messages: [userMsg],
+        };
+        updatedThreads = [newThread, ...threads];
+      } else {
+        updatedThreads = threads.map((t) =>
+          t.id === targetThreadId
+            ? { ...t, updatedAt: "Жаңа ғана", messages: [...t.messages, userMsg] }
+            : t
+        );
       }
-      const showSteps =
-        role === "teacher"
-          ? Boolean(casCheck?.steps.length)
-          : Boolean(casCheck && !casCheck.isAllCorrect && casCheck.steps.length);
-      aiMsg = {
-        id: "m_" + (Date.now() + 1),
-        sender: "ai",
-        text: serverRes.text,
-        timestamp: new Date().toLocaleTimeString("kk-KZ", { hour: "2-digit", minute: "2-digit" }),
-        meta: {
-          errorStep:
-            casCheck && casCheck.recognized
-              ? !casCheck.isAllCorrect && casCheck.errorStepIndex >= 0
-                ? `${casCheck.errorStepIndex + 1}-қадамда қате`
-                : role === "teacher" && casCheck.isAllCorrect
-                ? "CAS тексерілді ✓"
-                : undefined
-              : undefined,
-          taxonomy:
-            casCheck?.recognized && !casCheck.isAllCorrect
-              ? `${casCheck.radatz} · ${casCheck.newman}`
-              : role === "student"
-              ? "Zerek AI · Сократтық бағыттау"
-              : "Zerek AI · Ньюман & Радатц талдауы",
-          stepBreakdown: showSteps ? casCheck?.steps : undefined,
-        },
-      };
-    }
+      onThreadsChange(updatedThreads, targetThreadId);
 
-    if (!aiMsg) {
-      let mathSourceText = textToSend;
-      let ocrHeader = "";
-      if (currentImg) {
-        if (currentIsDemo) {
-          mathSourceText = textToSend ? `${DEMO_NOTEBOOK_TEXT}\n${textToSend}` : DEMO_NOTEBOOK_TEXT;
-          ocrHeader = "Дәптерден оқылған:\n" + DEMO_NOTEBOOK_TEXT + "\n\n";
-        } else if (!textToSend) {
-          setBusyStatus("Сурет оқылуда...");
-          try {
-            const ocrRes = await Tesseract.recognize(currentImg, "eng");
-            const rawOcr = (ocrRes.data?.text || "").trim();
-            if (rawOcr) {
-              mathSourceText = rawOcr;
-              ocrHeader = `Суреттен оқылған:\n${rawOcr}\n\n`;
+      const casCheck = textToSend ? analyzeMathSubmission(textToSend, role) : null;
+      const casAnchor =
+        casCheck && casCheck.recognized
+          ? role === "student"
+            ? `\n\n[ІШКІ CAS АНЫҚТАМАСЫ — ТЕК ІШКІ ТЕКСЕРУ ҮШІН, ОҚУШЫҒА СОҢҒЫ ЖАУАПТЫ БІРДЕН АЙТПА: ${casCheck.summaryText} | Ішкі эталон жауап (ЖАРИЯЛАМА): ${casCheck.correctAnswerText}]`
+            : `\n\n[Ішкі CAS тексеру дерегі: ${casCheck.summaryText} | Дәл жауабы: ${casCheck.correctAnswerText}]`
+          : "";
+
+      const sys =
+        role === "teacher"
+          ? [
+              "Сен математика мұғалімінің ЖИ көмекшісісің («Zerek AI», персонаж аты — Зерек).",
+              "ҚАТАҢ ЕРЕЖЕЛЕР (БҰЗБАУ МІНДЕТТІ):",
+              "1. Дайын толық шешімді және соңғы сандық жауапты бірден ашып жазба.",
+              "2. Жауабыңда МІНДЕТТІ ТҮРДЕ дәл мына 4 бөлім болсын:",
+              "   - **Ньюман сатысы:** (Оқу / Түсіну / Түрлендіру / Есептеу (Процесс дағдылары) / Кодтау — қайсысы екенін нақты жаз)",
+              "   - **Радатц түрі:** (Тілдік қате / Кеңістіктік қате / Алдын ала білім тапшылығы / Ассоциативті-қаттылық қатесі / Қолдану-процедуралық қате — қайсысы екенін нақты жаз) + 10 балдық баға ұсынысы.",
+              "   - **Сократтық сұрақтар:** мұғалім оқушыға қоюына дайын 1–2 жетелеуші сұрақ.",
+              "   - **Бекіту жаттығуы:** дәл сол ережені бекітетін 1 шағын ұқсас есеп (жауабын жазба).",
+              "ФОРМАТ: LaTeX ($...$, \\cdot, \\frac) мүлде қолданба, тек таза кәдімгі символдар (x², ·, √, ±, x₁, x₂) қолдан. Таза қазақ тілінде жауап бер.",
+            ].join("\n")
+          : [
+              "Сен оқушыға арналған мейірімді, бірақ педагогикалық талапты қатаң сақтайтын математика ЖИ көмекшісісің («Zerek AI», персонаж аты — Зерек).",
+              "ҚАТАҢ ЕРЕЖЕЛЕР (БҰЗБАУ МІНДЕТТІ):",
+              "1. Дайын толық шешімді, аралық дұрыс сандарды және соңғы жауапты БІРДЕН ЖАЗБА. Есепті оқушының орнына шығарып берме (оқушы өзі толық дұрыс шығарғанда ғана растап мақта).",
+              "2. Жауабыңда МІНДЕТТІ ТҮРДЕ дәл мына 4 бөлім анық аталып тұрсын (егер жаңа есеп жіберілсе — осы тақырыпта ең жиі кететін қате түрін ескерт):",
+              "   - **Ньюман сатысы:** (Оқу / Түсіну / Түрлендіру / Есептеу (Процесс дағдылары) / Кодтау — нақты біреуін жаз)",
+              "   - **Радатц түрі:** (Тілдік қате / Кеңістіктік қате / Алдын ала білім тапшылығы / Ассоциативті-қаттылық қатесі / Қолдану-процедуралық қате — нақты біреуін жаз)",
+              "   - **Сократтық сұрақ:** оқушыны өз қатесін өзі табуға немесе келесі қадамды өзі орындауға жетелейтін 1–2 сұрақ.",
+              "   - **Бекіту жаттығуы:** дәл сол ережені бекітетін 1 шағын ұқсас есеп (жауабын жазба).",
+              "ФОРМАТ: LaTeX ($...$, \\cdot, \\frac) мүлде қолданба, тек таза кәдімгі символдар (x², ·, √, ±, x₁, x₂) қолдан. Қысқа, түсінікті, таза қазақ тілінде жауап бер.",
+            ].join("\n");
+
+      let aiMsg: ChatMessage | null = null;
+
+      const serverRes = await callBackendGemini({
+        systemInstruction: sys,
+        text:
+          (textToSend || "Осы суреттегі математикалық тапсырманы мұқият оқып, қадамдап тексеріп бер.") +
+          casAnchor,
+        imageDataUrl: currentImg,
+      });
+
+      if (serverRes.text) {
+        if (casCheck?.recognized && !casCheck.isAllCorrect) {
+          onErrorRecorded?.(casCheck.categoryKey);
+        }
+        const showSteps =
+          role === "teacher"
+            ? Boolean(casCheck?.steps.length)
+            : Boolean(casCheck && !casCheck.isAllCorrect && casCheck.steps.length);
+        aiMsg = {
+          id: "m_" + (Date.now() + 1),
+          sender: "ai",
+          text: serverRes.text,
+          timestamp: new Date().toLocaleTimeString("kk-KZ", { hour: "2-digit", minute: "2-digit" }),
+          meta: {
+            errorStep:
+              casCheck && casCheck.recognized
+                ? !casCheck.isAllCorrect && casCheck.errorStepIndex >= 0
+                  ? `${casCheck.errorStepIndex + 1}-қадамда қате`
+                  : role === "teacher" && casCheck.isAllCorrect
+                  ? "CAS тексерілді ✓"
+                  : undefined
+                : undefined,
+            taxonomy:
+              casCheck?.recognized && !casCheck.isAllCorrect
+                ? `${casCheck.radatz} · ${casCheck.newman}`
+                : role === "student"
+                ? "Zerek AI · Сократтық бағыттау"
+                : "Zerek AI · Ньюман & Радатц талдауы",
+            stepBreakdown: showSteps ? casCheck?.steps : undefined,
+          },
+        };
+      }
+
+      if (!aiMsg) {
+        let mathSourceText = textToSend;
+        let ocrHeader = "";
+        if (currentImg) {
+          if (currentIsDemo) {
+            mathSourceText = textToSend ? `${DEMO_NOTEBOOK_TEXT}\n${textToSend}` : DEMO_NOTEBOOK_TEXT;
+            ocrHeader = "Дәптерден оқылған:\n" + DEMO_NOTEBOOK_TEXT + "\n\n";
+          } else if (!textToSend) {
+            setBusyStatus("Сурет оқылуда...");
+            try {
+              const ocrRes = await Tesseract.recognize(currentImg, "eng");
+              const rawOcr = (ocrRes.data?.text || "").trim();
+              if (rawOcr) {
+                mathSourceText = rawOcr;
+                ocrHeader = `Суреттен оқылған:\n${rawOcr}\n\n`;
+              }
+            } catch {
+              // handled cleanly
             }
-          } catch {
-            // handled cleanly
           }
         }
+
+        const diag = analyzeMathSubmission(mathSourceText, role);
+        if (diag.recognized && !diag.isAllCorrect) onErrorRecorded?.(diag.categoryKey);
+        aiMsg = {
+          id: "m_" + (Date.now() + 1),
+          sender: "ai",
+          text: ocrHeader + diag.summaryText,
+          timestamp: new Date().toLocaleTimeString("kk-KZ", { hour: "2-digit", minute: "2-digit" }),
+          meta: {
+            errorStep: diag.recognized
+              ? diag.isAllCorrect
+                ? "Нақты шешім ✓"
+                : diag.errorStepIndex >= 0
+                ? `${diag.errorStepIndex + 1}-қадамда қате`
+                : undefined
+              : undefined,
+            taxonomy: `${diag.radatz} · ${diag.newman}`,
+            socratic: diag.socraticOrFeedback || undefined,
+            scoreSuggestion: diag.scoreSuggestion,
+            stepBreakdown: diag.steps.length > 0 ? diag.steps : undefined,
+          },
+        };
       }
 
-      const diag = analyzeMathSubmission(mathSourceText, role);
-      if (diag.recognized && !diag.isAllCorrect) onErrorRecorded?.(diag.categoryKey);
-      aiMsg = {
-        id: "m_" + (Date.now() + 1),
-        sender: "ai",
-        text: ocrHeader + diag.summaryText,
-        timestamp: new Date().toLocaleTimeString("kk-KZ", { hour: "2-digit", minute: "2-digit" }),
-        meta: {
-          errorStep: diag.recognized
-            ? diag.isAllCorrect
-              ? "Нақты шешім ✓"
-              : diag.errorStepIndex >= 0
-              ? `${diag.errorStepIndex + 1}-қадамда қате`
-              : undefined
-            : undefined,
-          taxonomy: `${diag.radatz} · ${diag.newman}`,
-          socratic: diag.socraticOrFeedback || undefined,
-          scoreSuggestion: diag.scoreSuggestion,
-          stepBreakdown: diag.steps.length > 0 ? diag.steps : undefined,
-        },
-      };
+      const finalThreads = updatedThreads.map((t) =>
+        t.id === targetThreadId ? { ...t, messages: [...t.messages, aiMsg!] } : t
+      );
+      saveChatThreads(userId, finalThreads);
+      onThreadsChange(finalThreads, targetThreadId);
+    } finally {
+      setBusyStatus("");
     }
-
-    const finalThreads = updatedThreads.map((t) =>
-      t.id === targetThreadId ? { ...t, messages: [...t.messages, aiMsg!] } : t
-    );
-    saveChatThreads(userId, finalThreads);
-    onThreadsChange(finalThreads, targetThreadId);
-    setBusyStatus("");
   }
 
   return (
@@ -566,6 +613,7 @@ export function GeminiMathChat({
             />
 
             <button
+              type="button"
               className="composer-send"
               onClick={() => sendMessage()}
               disabled={Boolean(busyStatus) || (!input.trim() && !attachedImage)}
