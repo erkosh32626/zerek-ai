@@ -7,7 +7,7 @@ import {
   saveChatThreads,
 } from "../classroomStore";
 import { createDemoNotebookImage, ErrorCategoryKey } from "../curriculum";
-import { analyzeMathSubmission, PortalRole } from "../mathEngine";
+import { analyzeMathSubmission, PortalRole, StepVerdict } from "../mathEngine";
 import { IconCamera, IconPaperclip, IconSend } from "./Icons";
 import { PetCreatureSVG } from "./LivingMathPet";
 
@@ -32,8 +32,8 @@ const DEMO_NOTEBOOK_TEXT = [
 ].join("\n");
 
 /** Clean raw LaTeX ($...$, \cdot, \frac, x^2) and Markdown (**bold**, * bullet) into readable Kazakh text */
-function renderCleanMathText(raw: string): React.ReactNode {
-  let s = raw
+function cleanMathInline(raw: string): string {
+  return raw
     .replace(/\$\$/g, "")
     .replace(/\$/g, "")
     .replace(/\\cdot/g, "·")
@@ -52,7 +52,10 @@ function renderCleanMathText(raw: string): React.ReactNode {
     .replace(/_1\b/g, "₁")
     .replace(/_2\b/g, "₂")
     .replace(/^\s*[*]\s+/gm, "• ");
+}
 
+function renderCleanMathText(raw: string): React.ReactNode {
+  const s = cleanMathInline(raw.replace(/<<<STEPS>>>[\s\S]*?(?:<<<END_STEPS>>>|$)/g, "").trim());
   const parts = s.split(/(\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith("**") && part.endsWith("**")) {
@@ -60,6 +63,44 @@ function renderCleanMathText(raw: string): React.ReactNode {
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
+}
+
+function parseAiStepsBlock(rawText: string): { cleanText: string; steps: StepVerdict[] } {
+  const match = rawText.match(/<<<STEPS>>>([\s\S]*?)(?:<<<END_STEPS>>>|$)/);
+  if (!match) {
+    return { cleanText: rawText.trim(), steps: [] };
+  }
+  const cleanText = rawText.replace(/<<<STEPS>>>[\s\S]*?(?:<<<END_STEPS>>>|$)/g, "").trim();
+  let jsonBody = match[1]
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  const arrStart = jsonBody.indexOf("[");
+  const arrEnd = jsonBody.lastIndexOf("]");
+  if (arrStart >= 0 && arrEnd > arrStart) {
+    jsonBody = jsonBody.slice(arrStart, arrEnd + 1);
+  }
+  try {
+    const parsed = JSON.parse(jsonBody);
+    if (!Array.isArray(parsed)) return { cleanText, steps: [] };
+    const steps: StepVerdict[] = parsed
+      .filter((item) => item && typeof item.raw === "string")
+      .map((item, idx) => {
+        const st =
+          item.status === "error" || item.status === "cascade" || item.status === "ok"
+            ? item.status
+            : "info";
+        return {
+          index: idx,
+          raw: cleanMathInline(String(item.raw).trim()),
+          status: st,
+          note: cleanMathInline(String(item.note || "").trim()),
+        };
+      });
+    return { cleanText, steps };
+  } catch {
+    return { cleanText, steps: [] };
+  }
 }
 
 export function GeminiMathChat({
@@ -289,6 +330,14 @@ export function GeminiMathChat({
             : `\n\n[Ішкі CAS тексеру дерегі: ${casCheck.summaryText} | Дәл жауабы: ${casCheck.correctAnswerText}]`
           : "";
 
+      const stepsRule = [
+        "5. Егер оқушы өз шешімінің қадамдарын (мәтінмен немесе дәптер фотосымен — мысалы, квадрат теңдеу, сызықтық теңдеу т.б.) жіберсе, жауабыңның ЕҢ СОҢЫНДА оқушы жазған барлық қадамды дәл мына JSON блокпен қос (бұл жасыл/қызыл/сары визуалды карточка болып шығады; ішінде соңғы дұрыс сандық жауапты ЖАЗБА):",
+        "<<<STEPS>>>",
+        '[{"raw":"оқушының 1-қадамы","status":"ok","note":"Бастапқы теңдеу немесе дұрыс қадам."},{"raw":"қате кеткен қадам","status":"error","note":"БАСТАПҚЫ ҚАТЕ: қатенің нақты себебі."},{"raw":"кейінгі қадам","status":"cascade","note":"Алдыңғы қатенің каскадты салдары."}]',
+        "<<<END_STEPS>>>",
+        "status мәндері тек: ok (дұрыс — жасыл), error (қате кеткен қадам — ҚЫЗЫЛ), cascade (алдыңғы қатенің салдары — сары). Егер оқушы шешім емес, тек жаңа бос есеп сұраса, <<<STEPS>>> блогын ҚОСПА.",
+      ].join("\n");
+
       const sys =
         role === "teacher"
           ? [
@@ -300,6 +349,7 @@ export function GeminiMathChat({
               "   - **Радатц түрі:** (Тілдік қате / Кеңістіктік қате / Алдын ала білім тапшылығы / Ассоциативті-қаттылық қатесі / Қолдану-процедуралық қате — қайсысы екенін нақты жаз) + 10 балдық баға ұсынысы.",
               "   - **Сократтық сұрақтар:** мұғалім оқушыға қоюына дайын 1–2 жетелеуші сұрақ.",
               "   - **Бекіту жаттығуы:** дәл сол ережені бекітетін 1 шағын ұқсас есеп (жауабын жазба).",
+              stepsRule,
               "ФОРМАТ: LaTeX ($...$, \\cdot, \\frac) мүлде қолданба, тек таза кәдімгі символдар (x², ·, √, ±, x₁, x₂) қолдан. Таза қазақ тілінде жауап бер.",
             ].join("\n")
           : [
@@ -311,6 +361,7 @@ export function GeminiMathChat({
               "   - **Радатц түрі:** (Тілдік қате / Кеңістіктік қате / Алдын ала білім тапшылығы / Ассоциативті-қаттылық қатесі / Қолдану-процедуралық қате — нақты біреуін жаз)",
               "   - **Сократтық сұрақ:** оқушыны өз қатесін өзі табуға немесе келесі қадамды өзі орындауға жетелейтін 1–2 сұрақ.",
               "   - **Бекіту жаттығуы:** дәл сол ережені бекітетін 1 шағын ұқсас есеп (жауабын жазба).",
+              stepsRule,
               "ФОРМАТ: LaTeX ($...$, \\cdot, \\frac) мүлде қолданба, тек таза кәдімгі символдар (x², ·, √, ±, x₁, x₂) қолдан. Қысқа, түсінікті, таза қазақ тілінде жауап бер.",
             ].join("\n");
 
@@ -319,7 +370,7 @@ export function GeminiMathChat({
       const serverRes = await callBackendGemini({
         systemInstruction: sys,
         text:
-          (textToSend || "Осы суреттегі математикалық тапсырманы мұқият оқып, қадамдап тексеріп бер.") +
+          (textToSend || "Осы суреттегі оқушының математикалық шешімін әр қадам бойынша мұқият оқып, қай қадамда қате кеткенін тексеріп бер және <<<STEPS>>> блогын қос.") +
           casAnchor,
         imageDataUrl: currentImg,
       });
@@ -328,23 +379,23 @@ export function GeminiMathChat({
         if (casCheck?.recognized && !casCheck.isAllCorrect) {
           onErrorRecorded?.(casCheck.categoryKey);
         }
-        const showSteps =
-          role === "teacher"
-            ? Boolean(casCheck?.steps.length)
-            : Boolean(casCheck && !casCheck.isAllCorrect && casCheck.steps.length);
+        const { cleanText, steps: aiSteps } = parseAiStepsBlock(serverRes.text);
+        const casErrorSteps =
+          casCheck && !casCheck.isAllCorrect && casCheck.steps.length ? casCheck.steps : [];
+        const finalSteps = aiSteps.length > 0 ? aiSteps : casErrorSteps;
+        const firstErrIdx = finalSteps.findIndex((s) => s.status === "error");
+
         aiMsg = {
           id: "m_" + (Date.now() + 1),
           sender: "ai",
-          text: serverRes.text,
+          text: cleanText,
           timestamp: new Date().toLocaleTimeString("kk-KZ", { hour: "2-digit", minute: "2-digit" }),
           meta: {
             errorStep:
-              casCheck && casCheck.recognized
-                ? !casCheck.isAllCorrect && casCheck.errorStepIndex >= 0
-                  ? `${casCheck.errorStepIndex + 1}-қадамда қате`
-                  : role === "teacher" && casCheck.isAllCorrect
-                  ? "CAS тексерілді ✓"
-                  : undefined
+              firstErrIdx >= 0
+                ? `${firstErrIdx + 1}-қадамда қате`
+                : finalSteps.length > 0 && finalSteps.every((s) => s.status === "ok")
+                ? "Барлық қадам дұрыс ✓"
                 : undefined,
             taxonomy:
               casCheck?.recognized && !casCheck.isAllCorrect
@@ -352,7 +403,7 @@ export function GeminiMathChat({
                 : role === "student"
                 ? "Zerek AI · Сократтық бағыттау"
                 : "Zerek AI · Ньюман & Радатц талдауы",
-            stepBreakdown: showSteps ? casCheck?.steps : undefined,
+            stepBreakdown: finalSteps.length > 0 ? finalSteps : undefined,
           },
         };
       }
