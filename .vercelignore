@@ -1,0 +1,8 @@
+.env
+.env*
+.figma
+designo-lms-source.zip
+pnpm-lock.yaml
+node_modules
+dist
+src/data.ts

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.*
+.vercel/
+.figma/
+*.zip
+pnpm-lock.yaml
+src/data.ts
+.DS_Store
+Thumbs.db
